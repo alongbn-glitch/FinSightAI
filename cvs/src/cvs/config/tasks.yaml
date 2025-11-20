@@ -1,0 +1,222 @@
+load_excel_task:
+  description: >
+    Use the custom tool load_restaurant_excel on the file path {file_path}.
+    Extract and return a structured financial summary of:
+    - Assumptions
+    - Yearly P&L (3 years)
+    - Key monthly P&L trends
+    - Last 12 months KPIs
+    - Last 12 months cash flow
+    - Balance sheet snapshots
+    Rules:
+    - No guessing or invented numbers.
+    - Keep numeric precision.
+  expected_output: >
+    Clean JSON summary of the workbook, compact but complete enough for analysis.
+  agent: data_loader
+
+analysis_task:
+  description: >
+    Based on the JSON summary from load_excel_task, perform a restaurant-grade financial analysis.
+    
+    STEP 0 — SINGLE SOURCE OF TRUTH:
+    - First, identify the most recent month in pl_monthly_key.
+    - Define LAST_12M as the 12 most recent months ending at that month.
+    - Define PREV_12M as the 12 months immediately before LAST_12M.
+    - From this point onward, you must ONLY use LAST_12M and PREV_12M.
+      Never reference any other month or year.
+
+    STEP 1 — BUILD THE KPI TABLE (you will reuse it later):
+    For each month in LAST_12M compute:
+    - Total Sales (₪)
+    - Gross Profit (₪) and Gross Margin %
+    - Total COGS (₪) and COGS %
+    - Total Labor (₪) and Labor %
+    - Prime Cost % = (Total COGS + Total Labor) / Total Sales
+    - EBITDA (₪) and EBITDA Margin %
+    - Net Income (₪) and Net Margin %
+    - Covers/Day and Avg Check (₪)
+    Keep this as your internal truth table.
+
+    STEP 2 — YOY COMPARISON (single clear comparison):
+    Compute YoY for LAST_12M vs PREV_12M:
+    Sales, Gross Margin%, COGS%, Labor%, Prime Cost%, EBITDA Margin%, Net Margin%, Avg Check.
+    Prime Cost YoY is MANDATORY. If COGS or Labor exist for both windows, Prime Cost YoY MUST be computed.
+    Report YoY as:
+    - "last12m → prev12m (Δ% and Δ₪ when relevant)"
+    - For % metrics, use percentage-points (pp) when describing changes.
+
+    STEP 3 — DRIVERS (quantitative only):
+    Provide:
+    - Top 5 positive drivers
+    - Top 5 negative drivers
+    Each driver MUST follow:
+    "Exact number from LAST_12M table or YoY → probable cause supported by data → implication"
+    No generic statements.
+    STEP 3.5 — DIRECTION LOCK:
+    Create a short "Direction Map" for YoY:
+    For each YoY metric label it strictly as UP / DOWN / FLAT.
+    You MUST reuse this direction later in report_task.
+
+    STEP 4 — SEASONALITY (LAST_12M ONLY):
+    - Find peak month(s) and low month(s) within LAST_12M only.
+    - Compute:
+      gap_₪ = peak_sales - low_sales
+      gap_% = gap_₪ / low_sales
+    - State peak, low, and gap with exact numbers.
+
+    STEP 5 — CASHFLOW & LIQUIDITY (LAST_12M ONLY):
+    Using cashflow_last_12m and balance_sheet:
+    - Describe ending cash trend over LAST_12M.
+    - Describe debt trend and monthly burden.
+    - Flag any liquidity risk within next 6 months IF supported by data.
+
+    STEP 6 — CONSISTENCY CHECK:
+    Before finalizing:
+    - Verify every number you plan to mention appears in the KPI table or YoY section.
+    - If any mismatch exists, correct it now.
+
+    RULES:
+    - Do NOT invent data.
+    - Use exact numbers from the file.
+    - If a metric cannot be computed due to missing columns, write "Not available in file".
+    - Percentages: keep at least 1 decimal.
+  expected_output: >
+    A structured quantitative insight list + a fully computed LAST_12M KPI table.
+  agent: business_analyst
+  context:
+    - load_excel_task
+
+
+
+strategy_task:
+  description: >
+    Convert the analysis into a 6-month action plan using ONLY LAST_12M as baseline.
+    
+    REQUIREMENTS:
+    - Provide 6–10 prioritized actions.
+    - Split into:
+      I. QUICK WINS (0–4 weeks)
+      II. STRATEGIC MOVES (1–6 months)
+
+    EACH ACTION MUST INCLUDE:
+    1) Action (clear operational step)
+    2) Target metric + numeric goal (from LAST_12M baseline)
+    3) Baseline + Formula (MANDATORY):
+       - Baseline value from LAST_12M (e.g., avg monthly sales, current COGS%, current Labor%)
+       - Show formula in text
+       Example:
+       "Baseline: avg sales ₪520,000/month.
+        Formula: ₪520,000 * 1.0% = ₪5,200/month."
+    4) Expected impact in ₪/month (derived from the formula)
+    5) Owner/Role responsible
+    6) Risk/Tradeoff + what to monitor monthly.
+
+    RULES:
+    - If you cannot show a baseline and formula, DO NOT include the action.
+    - No invented baselines.
+    - All impacts must be mathematically consistent with LAST_12M data.
+  expected_output: >
+    Prioritized 6-month plan with numeric goals and correctly computed impacts.
+  agent: strategy_advisor
+  context:
+    - analysis_task
+
+
+report_task:
+  description: >
+    Write a professional Markdown monthly report for the restaurant owner.
+    You MUST use the KPI table and YoY results from analysis_task as the ONLY numeric sources.
+
+    FINAL REPORT STRUCTURE (follow exactly):
+
+    1) Executive Summary (max 8 lines):
+       - 1 line current business state.
+       - Sales YoY (LAST_12M vs PREV_12M).
+       - Prime Cost % level and direction + correct driver (COGS or Labor) based on YoY.
+       - EBITDA margin and net margin YoY.
+       - 1 clear risk and 1 clear opportunity tied to numbers.
+
+    2) Key Metrics Table — LAST 12 MONTHS ONLY:
+       - Create a table with exactly 12 rows = LAST_12M months.
+       - Sorted oldest → newest.
+       - Columns:
+         Month | Total Sales (₪) | Gross Margin % | COGS % | Labor % | Prime Cost % |
+         EBITDA Margin % | Net Margin % | Covers/Day | Avg Check (₪)
+       - Percentages: 1 decimal minimum. Currency: no decimals.
+
+       IMPORTANT:
+       - If a % column looks flat due to rounding, show 1–2 decimals and add a note:
+         "Stable within range X%–Y%."
+
+    3) YoY Summary (single compact block):
+       - One line per metric:
+         Sales, Gross Margin%, COGS%, Labor%, Prime Cost%, EBITDA Margin%, Net Margin%, Avg Check.
+       - Format:
+         "Metric: last12m → prev12m (Δ% / Δ₪ or Δpp)"
+
+    4) What’s Working (3–6 bullets):
+       - Each bullet format:
+         "Exact number → data-backed cause → why it matters"
+       - ALL numbers must appear in the table or YoY block.
+
+    5) What’s Hurting / Bottlenecks (3–6 bullets):
+       - Same format with exact numbers.
+       - Include at least:
+         - one margin/Prime Cost issue,
+         - one traffic or mix issue,
+         - one cash/liquidity/debt issue IF it exists in data.
+
+    6) Seasonality Notes (LAST_12M ONLY):
+       - State peak month(s) and low month(s) from LAST_12M.
+       - Provide correct gap_₪ and gap_% using:
+         gap_₪ = peak_sales - low_sales
+         gap_% = gap_₪ / low_sales
+       - Recommend ONE off-season tactic tied to the data.
+
+    7) Cash Flow & Balance Sheet Health:
+       - Ending cash trend over LAST_12M.
+       - Debt trend and current monthly burden.
+       - Any 6-month liquidity risk IF supported by data.
+
+    8) 6-Month Action Plan:
+       - Copy from strategy_task, preserving numeric goals + calculations.
+
+    9) Appendix: Core Assumptions (from file only).
+
+    CONSISTENCY & DIRECTION RULES (MANDATORY):
+    1) You have a "Direction Map" from analysis_task.
+       Any statement using words like:
+       "increased / decreased / improved / worsened / plateau / stable"
+       MUST match the YoY Direction Map.
+    2) If you want to describe an intra-year (within LAST_12M) trend,
+       you MUST label it explicitly:
+       "Within LAST_12M, X moved from A → B (Δ...)".
+       Never call it YoY unless it is in YoY Summary.
+    3) Every bullet in "What’s Working" and "What’s Hurting" MUST include:
+       - at least one exact number
+       - and that number must appear in Table or YoY Summary.
+       Bullets without numbers are forbidden.
+    4) If any % column varies less than 0.3pp across LAST_12M,
+       add a stability note for THAT column (not only Labor).
+
+    FINAL SCAN:
+    - Re-scan the whole report.
+    - If ANY directional word contradicts YoY Summary, rewrite it.
+    - If ANY number is not in Table/YoY → remove or correct it.
+
+
+    OUTPUT RULES:
+    - No invented numbers, no placeholders.
+    - If something is missing, write "Not available in file".
+    - Do not include code fences.
+  expected_output: >
+    Final Markdown report ready for PDF export, fully consistent with Excel data.
+  agent: report_writer
+  context:
+    - analysis_task
+    - strategy_task
+  markdown: true
+  output_file: report.md
+
+
